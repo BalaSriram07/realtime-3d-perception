@@ -71,7 +71,49 @@ def analyze(image):
     return annotate(frame, result), bev_image(result), summary
 
 
-demo = gr.Interface(
+
+@gpu
+def analyze_video(video_path):
+    """Process a dashcam clip frame-by-frame -> annotated video + risk summary."""
+    global perception
+    if perception is None:
+        perception = Perception()
+    if not video_path:
+        return None, "Upload a dashcam video clip."
+    cap = cv2.VideoCapture(video_path)
+    fps_in = cap.get(cv2.CAP_PROP_FPS) or 30
+    w, h = int(cap.get(3)), int(cap.get(4))
+    out_path = "/tmp/perception_output.mp4"
+    writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"),
+                             min(fps_in, 15), (w, h))
+    frames, danger_frames, max_objects, min_ttc = 0, 0, 0, None
+    step = max(1, int(fps_in // 10))  # process ~10 fps for speed
+    idx = 0
+    while frames < 300:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        idx += 1
+        if idx % step:
+            continue
+        result = perception.process(frame)
+        max_objects = max(max_objects, len(result["objects"]))
+        if any(o["risk"] == "danger" for o in result["objects"]):
+            danger_frames += 1
+        ttcs = [o["ttc_s"] for o in result["objects"] if o["ttc_s"]]
+        if ttcs:
+            m = min(ttcs)
+            min_ttc = m if min_ttc is None else min(min_ttc, m)
+        writer.write(annotate(frame, result)[:, :, ::-1])
+        frames += 1
+    cap.release(); writer.release()
+    summary = (f"Processed {frames} frames · max {max_objects} objects in a frame · "
+               f"danger-risk frames: {danger_frames} · "
+               f"minimum TTC: {min_ttc if min_ttc else 'n/a'} s")
+    return out_path, summary
+
+
+image_demo = gr.Interface(
     fn=analyze,
     inputs=gr.Image(label="Upload a road / dashcam image"),
     outputs=[gr.Image(label="3D-Annotated View"),
@@ -82,6 +124,18 @@ demo = gr.Interface(
                  "Bird's-Eye View + collision-risk (TTC) alerts. "
                  "Built by Bala Sriram — AI/ML Engineer & Researcher."),
 )
+
+video_demo = gr.Interface(
+    fn=analyze_video,
+    inputs=gr.Video(label="Upload a dashcam video clip"),
+    outputs=[gr.Video(label="3D-Annotated Video"),
+             gr.Textbox(label="Risk Summary", lines=4)],
+    title="🎥 Video Perception",
+    description="Frame-by-frame detection, tracking, depth and TTC risk analysis.",
+)
+
+demo = gr.TabbedInterface([image_demo, video_demo],
+                          ["🖼️ Image Perception", "🎥 Video Perception"])
 
 if __name__ == "__main__":
     demo.launch()
