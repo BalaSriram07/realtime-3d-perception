@@ -1,0 +1,7 @@
+gradio
+ultralytics>=8.3
+opencv-python-headless>=4.9
+numpy
+transformers
+torch
+pillow
