@@ -86,10 +86,17 @@ class Perception:
                     pt, pd = self.history[int(tid)]
                     dt = now - pt
                     if dt > 0.05:
-                        closing = (pd - dist) / dt  # m/s, + = approaching
-                        if closing > 0.5:
-                            ttc = dist / closing
-                self.history[int(tid)] = (now, dist)
+                        raw = (pd - dist) / dt  # m/s, + = approaching
+                        # clamp + smooth: depth jitter must not fake a crash
+                        closing = max(-5.0, min(15.0, raw))
+                        if closing > 1.0 and dist > 4.0:
+                            ttc = max(dist / closing, 0.8)
+                # EMA-smoothed distance history
+                if int(tid) in self.history:
+                    dist_hist = 0.6 * self.history[int(tid)][1] + 0.4 * dist
+                else:
+                    dist_hist = dist
+                self.history[int(tid)] = (now, dist_hist)
                 risk = "safe"
                 if ttc is not None and ttc < 2.0 and abs(lateral) < 2.0:
                     risk = "danger"
