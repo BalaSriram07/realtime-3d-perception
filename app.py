@@ -7,7 +7,7 @@ import cv2
 import gradio as gr
 import numpy as np
 
-from perception import Perception
+from perception import Perception, draw_lane
 
 perception = None  # lazy load inside GPU function (ZeroGPU requirement)
 
@@ -20,7 +20,16 @@ except Exception:
 RISK_COLOR = {"safe": (0, 255, 0), "warning": (0, 200, 255), "danger": (0, 0, 255)}
 
 
+def lane_text(result):
+    lane = result.get("lane") or {}
+    if not lane.get("detected"):
+        return "Lane: not detected (needs visible lane markings)"
+    return (f"Lane: detected, ego {lane['status'].replace('_', ' ')} "
+            f"(offset {lane['offset_ratio']:+.1%} of frame width)")
+
+
 def annotate(frame, result):
+    draw_lane(frame, result.get("lane"))
     for o in result["objects"]:
         x1, y1, x2, y2 = o["box"]
         c = RISK_COLOR[o["risk"]]
@@ -67,7 +76,7 @@ def analyze(image):
         f"risk {o['risk'].upper()}" + (f", TTC {o['ttc_s']}s" if o["ttc_s"] else "")
         for o in result["objects"]) or "No objects detected."
     summary = (f"FPS {result['fps']} · latency {result['latency_ms']} ms · "
-               f"{len(result['objects'])} objects\n\n{rows}")
+               f"{len(result['objects'])} objects\n{lane_text(result)}\n\n{rows}")
     return annotate(frame, result), bev_image(result), summary
 
 
@@ -86,7 +95,7 @@ def analyze_video(video_path):
     out_path = "/tmp/perception_output.mp4"
     writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"),
                              min(fps_in, 15), (w, h))
-    frames, danger_frames, max_objects, min_ttc = 0, 0, 0, None
+    frames, danger_frames, max_objects, min_ttc, lane_frames = 0, 0, 0, None, 0
     step = max(1, int(fps_in // 10))  # process ~10 fps for speed
     idx = 0
     while frames < 300:
@@ -98,6 +107,8 @@ def analyze_video(video_path):
             continue
         result = perception.process(frame)
         max_objects = max(max_objects, len(result["objects"]))
+        if (result.get("lane") or {}).get("detected"):
+            lane_frames += 1
         if any(o["risk"] == "danger" for o in result["objects"]):
             danger_frames += 1
         ttcs = [o["ttc_s"] for o in result["objects"] if o["ttc_s"]]
@@ -109,7 +120,8 @@ def analyze_video(video_path):
     cap.release(); writer.release()
     summary = (f"Processed {frames} frames · max {max_objects} objects in a frame · "
                f"danger-risk frames: {danger_frames} · "
-               f"minimum TTC: {min_ttc if min_ttc else 'n/a'} s")
+               f"minimum TTC: {min_ttc if min_ttc else 'n/a'} s · "
+               f"lane detected in {lane_frames}/{frames} frames")
     return out_path, summary
 
 
@@ -121,7 +133,7 @@ image_demo = gr.Interface(
              gr.Textbox(label="Perception Results", lines=10)],
     title="🚗 Real-Time 3D Perception System",
     description=("YOLO11 detection + ByteTrack tracking + monocular depth + "
-                 "Bird's-Eye View + collision-risk (TTC) alerts. "
+                 "lane detection + Bird's-Eye View + collision-risk (TTC) alerts. "
                  "Built by Bala Sriram — AI/ML Engineer & Researcher."),
 )
 
